@@ -442,6 +442,10 @@ final class App: NSObject, NSApplicationDelegate {
     /// silent relay with a live control marks the city down.
     private func verifyDeadCity(_ key: CityKey, relay: String?, location: String?) {
         verifying = true
+        // Grey the Mullvad and city rows until the verdict lands: a connect
+        // clicked now would bring Mullvad's firewall back and eat the pings.
+        actionsInFlight.insert(.mullvad)
+        refreshOpenMenu()
         let candidate = (store.pool.us + store.pool.nonus).first { $0.cc == key.cc && $0.cityCode == key.cityCode }
         let down = downCities.keys
         let control = (store.topCities(list: .us, n: 10) + store.topCities(list: .nonus, n: 10)).first {
@@ -462,14 +466,20 @@ final class App: NSObject, NSApplicationDelegate {
             }
             let targetAnswered = ip.map(pingAnswers) ?? false
             let controlAnswered = control.map { pingAnswers($0.ip) } ?? false
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.verifying = false
+            let verdict = DispatchQueue.main.sync { () -> WatchdogVerdict in
+                guard let self else { return .markDown }
                 let verdict = self.watchdog.verify(key, targetAnswered: targetAnswered,
                                                    controlAnswered: controlAnswered, now: Date())
                 if verdict == .markDown {
                     self.downCities.mark(DownCity(key: key, name: name, ip: ip ?? "", since: Date()))
                 }
+                return verdict
+            }
+            if verdict.reconnects { _ = Shell.run(MULLVAD, ["connect"]) }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.verifying = false
+                self.actionsSettling.insert(.mullvad)
                 self.requestPoll()
             }
         }

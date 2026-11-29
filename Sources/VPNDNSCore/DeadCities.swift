@@ -130,6 +130,11 @@ public enum WatchdogVerdict: Equatable {
     case networkDown
     /// The relay answers ping (it may still refuse WireGuard): not marked.
     case relayAnswers
+
+    /// The watchdog disconnected Mullvad itself, so unless the city is dead
+    /// it reconnects rather than leave the Mac unprotected. The hold-off
+    /// keeps that from looping.
+    public var reconnects: Bool { self != .markDown }
 }
 
 /// Spots Mullvad stuck connecting to one city, and paces the rechecks of

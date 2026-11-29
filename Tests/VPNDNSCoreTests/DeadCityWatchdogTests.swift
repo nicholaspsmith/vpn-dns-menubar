@@ -102,3 +102,13 @@ final class DeadCityWatchdogTests: XCTestCase {
         XCTAssertTrue(w.recheckDue(now: t(0), state: .off, measuring: false, hasDown: true))
     }
 }
+
+final class WatchdogVerdictTests: XCTestCase {
+    // The watchdog disconnected Mullvad itself; unless the city is dead it
+    // must put the connection back rather than leave Nick unprotected.
+    func testOnlyMarkDownLeavesMullvadOff() {
+        XCTAssertFalse(WatchdogVerdict.markDown.reconnects)
+        XCTAssertTrue(WatchdogVerdict.networkDown.reconnects)
+        XCTAssertTrue(WatchdogVerdict.relayAnswers.reconnects)
+    }
+}
