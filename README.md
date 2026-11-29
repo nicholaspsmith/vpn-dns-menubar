@@ -13,7 +13,7 @@ A macOS menu-bar app, **"VPN & DNS.app"**, that shows **Mullvad VPN** and
 DNS working while both run at once. Hide the native Mullvad and Tailscale
 menu-bar icons (System Settings ▸ Menu Bar on macOS 27) and use this one.
 
-**Version 1.22.0** · [Changelog](https://github.com/nicholaspsmith/vpn-dns-menubar/releases)
+**Version 1.23.0** · [Changelog](https://github.com/nicholaspsmith/vpn-dns-menubar/releases)
 
 ## What you see
 
@@ -104,6 +104,21 @@ Peru, Chile, Argentina), "Europe" (Albania, Serbia, Ukraine) and "Asia"
 Non-US. Every city in the pool qualifies under No-ID rules. Clicking a city sets
 the relay location and runs `mullvad connect`; clicking the current city (✓)
 disconnects. A footer shows when latency and throughput were last measured.
+
+**Dead cities.** If Mullvad sits in Connecting to one city for 15 seconds
+(while connecting, its firewall blocks all your traffic), the app disconnects
+it so your internet comes back. It then pings that city's relay once, and one
+other city as a control. If the relay is silent while the control answers, the
+city is marked down: its rows in every Fastest list read `Detroit, MI — down`
+and are greyed out, and while it is still Mullvad's selected city the Mullvad
+row reads `Detroit, MI down — pick another city` and can't be clicked. Mullvad
+stays off until you pick another city. If both pings fail, the problem is your
+own network, so nothing is marked and that city is left alone for two
+minutes. While a city is down, the app sends one ping to its relay every ten
+minutes and re-enables the city as soon as it answers; with nothing down it
+sends none. This only applies when the selection is a single city (not a
+country or custom list) and never during a throughput run. The down list
+persists in `~/Library/Application Support/VPNDNSMenuBar/down-cities.json`.
 
 **Preferences… ▸ Fastest Lists** picks the ranking (Latency, the default, or
 Throughput) and which of the six submenus appear (all by default). Every

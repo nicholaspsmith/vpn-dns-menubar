@@ -8,6 +8,13 @@ without one is refused (`[no release]` in the tip commit is the only exception).
 Versions follow [Semantic Versioning](https://semver.org/). The full rule:
 [StatusItemKit — Releases](https://github.com/nicholaspsmith/StatusItemKit#releases-every-push-is-one).
 
+## [1.23.0] - 2026-11-29
+
+- When Mullvad is stuck connecting to a city whose servers are down, the app now disconnects it after 15 seconds, so your internet comes back instead of staying blocked
+- That city is greyed out in every Fastest list (`Detroit, MI — down`) and can't be picked. While it is still Mullvad's selected city, the Mullvad row says `Detroit, MI down — pick another city`, and Mullvad stays off until you choose another
+- If your own network is what's down, no city is marked
+- A down city comes back on its own once its server answers again. The app checks with one ping every ten minutes, and only while a city is down
+
 ## [1.22.0] - 2026-11-25
 
 - **Measure Latency Now** and **Measure Throughput Now** moved from the menu's Measure submenu to **Preferences… ▸ Measure**, each with the time it last ran. The Measure submenu is gone

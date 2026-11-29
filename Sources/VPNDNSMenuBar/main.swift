@@ -16,6 +16,12 @@ private let TS = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 // A login-launched app inherits neither var, so every TS call must inject one.
 private let TS_ENV = ["TERM": "dumb"]
 
+/// One ICMP echo, two-second wait: true when the host answered.
+private func pingAnswers(_ ip: String) -> Bool {
+    guard !ip.isEmpty else { return false }
+    return parsePingMinRTT(Shell.run("/sbin/ping", ["-c1", "-t2", ip], timeout: 5) ?? "") != nil
+}
+
 private func nsColor(_ c: DotColor) -> NSColor {
     switch c {
     case .green: return NSColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1)   // #30d158
@@ -195,6 +201,13 @@ final class App: NSObject, NSApplicationDelegate {
     private var pollTick = 0              // main-thread; paces the device-name refresh
     private var splitTunnel = SplitTunnelStatus(enabled: false, apps: [])
     private let store: LatencyStore
+    /// Cities the dead-city watchdog found unreachable; persisted.
+    private let downCities: DownCityStore
+    private var watchdog = DeadCityWatchdog()          // main-thread only
+    /// Mullvad's relay location as last read (`mullvad relay get`), main-thread.
+    /// Refreshed only while connecting, or while off with a city down.
+    private var relayConstraint: RelayConstraint = .other
+    private var verifying = false                      // main-thread only
     private var probe: LatencyProbe!
     private var throughput: ThroughputProbe!
     private let mullvadStateLock = NSLock()
@@ -264,6 +277,7 @@ final class App: NSObject, NSApplicationDelegate {
         self.store = LatencyStore(pool: pool,
                                   fileURL: support?.appendingPathComponent("latency.json"),
                                   throughputURL: support?.appendingPathComponent("throughput.json"))
+        self.downCities = DownCityStore(fileURL: support?.appendingPathComponent("down-cities.json"))
         super.init()
     }
 
@@ -353,9 +367,15 @@ final class App: NSObject, NSApplicationDelegate {
         // The device name only changes on login/logout: fetch once at startup,
         // then every 12th tick (~60s at the 5s poll interval).
         let needDevice = deviceName == nil || tick % 12 == 0
+        let anyDown = !downCities.cities.isEmpty
         pollQueue.async { [weak self] in
             guard let self = self else { return }
             let mv = parseMullvadStatus(Shell.run(MULLVAD, ["status"]) ?? "")
+            // The relay location matters only to the watchdog (connecting) and
+            // to the status row (off, with a city down).
+            let constraint: RelayConstraint? = (mv.state == .connecting || (mv.state == .off && anyDown))
+                ? parseRelayConstraint(Shell.run(MULLVAD, ["relay", "get"]) ?? "")
+                : nil
             // Only query Tailscale when its app is already up — invoking the binary
             // while it's quit would relaunch the GUI. When down, report not running.
             let be = tsRunning ? parseTailscaleBackend(Shell.run(TS, ["status", "--json"], env: TS_ENV) ?? "") : "Not running"
@@ -373,6 +393,7 @@ final class App: NSObject, NSApplicationDelegate {
                 // Only overwrite on a tick that actually fetched, so a skipped
                 // tick never blanks a good name.
                 if needDevice { self.deviceName = device }
+                if let constraint { self.relayConstraint = constraint }
                 self.mullvadStateLock.lock()
                 self.mullvadIsOff = (mv.state == .off)
                 self.mullvadStateLock.unlock()
@@ -387,6 +408,7 @@ final class App: NSObject, NSApplicationDelegate {
                 default: self.lastAlert = nil
                 }
                 self.applyIcon()
+                self.runWatchdog(mv)
                 self.actionsInFlight.subtract(settling)
                 self.refreshOpenMenu()
                 // Whether latency can be measured follows the state just read.
@@ -397,6 +419,85 @@ final class App: NSObject, NSApplicationDelegate {
                 }
             }
         }
+    }
+
+    // MARK: - Dead-city watchdog
+
+    /// Stuck connecting to one city → disconnect and verify; and, while any
+    /// city is down, the rare recheck ping.
+    private func runWatchdog(_ mv: MullvadStatus) {
+        let now = Date()
+        let measuring = throughput.isRunning
+        if let key = watchdog.observe(state: mv.state, constraint: relayConstraint, now: now, measuring: measuring),
+           !verifying {
+            verifyDeadCity(key, relay: mv.relay, location: mv.location)
+        }
+        if !verifying,
+           watchdog.recheckDue(now: now, state: mv.state, measuring: measuring, hasDown: !downCities.cities.isEmpty) {
+            recheckDownCities()
+        }
+    }
+
+    /// Disconnects, then pings the city's relay and a control city: only a
+    /// silent relay with a live control marks the city down.
+    private func verifyDeadCity(_ key: CityKey, relay: String?, location: String?) {
+        verifying = true
+        let candidate = (store.pool.us + store.pool.nonus).first { $0.cc == key.cc && $0.cityCode == key.cityCode }
+        let down = downCities.keys
+        let control = (store.topCities(list: .us, n: 10) + store.topCities(list: .nonus, n: 10)).first {
+            let k = CityKey(cc: $0.cc, cityCode: $0.cityCode)
+            return k != key && !down.contains(k)
+        }
+        let hostname = relay?.split(separator: " ").first.map(String.init)
+        let name = candidate?.city ?? location.flatMap(placeName(fromVisibleLocation:)) ?? key.cityCode
+        DispatchQueue.global().async { [weak self] in
+            _ = Shell.run(MULLVAD, ["disconnect"])
+            // Mullvad's firewall blocks the pings until it is really off.
+            for _ in 0..<10 {
+                if parseMullvadStatus(Shell.run(MULLVAD, ["status"]) ?? "").state == .off { break }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            let ip = candidate?.ip ?? hostname.flatMap {
+                parseRelayIP(hostname: $0, relayList: Shell.run(MULLVAD, ["relay", "list"]) ?? "")
+            }
+            let targetAnswered = ip.map(pingAnswers) ?? false
+            let controlAnswered = control.map { pingAnswers($0.ip) } ?? false
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.verifying = false
+                let verdict = self.watchdog.verify(key, targetAnswered: targetAnswered,
+                                                   controlAnswered: controlAnswered, now: Date())
+                if verdict == .markDown {
+                    self.downCities.mark(DownCity(key: key, name: name, ip: ip ?? "", since: Date()))
+                }
+                self.requestPoll()
+            }
+        }
+    }
+
+    /// One ping per down city; any that answers comes back. A city with no
+    /// known IP can't be checked, so it comes back too.
+    private func recheckDownCities() {
+        let cities = downCities.cities
+        DispatchQueue.global().async { [weak self] in
+            let back = cities.filter { $0.ip.isEmpty || pingAnswers($0.ip) }.map(\.key)
+            DispatchQueue.main.async {
+                guard let self, !back.isEmpty else { return }
+                back.forEach { self.downCities.clear($0) }
+                self.requestPoll()
+            }
+        }
+    }
+
+    /// Mullvad's selected city, when Mullvad is off and that city is down:
+    /// the status row can't connect there.
+    private var downSelection: DownCity? {
+        guard mullvad.state == .off, case .city(let key) = relayConstraint else { return nil }
+        return downCities.city(key)
+    }
+
+    private var mullvadRowTitle: String {
+        downSelection.map { mullvadDownRowLabel(cityName: $0.name) } ?? mullvadRowLabel(mullvad)
     }
 
     /// Polls now, or as soon as the poll in flight lands.
@@ -444,8 +545,8 @@ final class App: NSObject, NSApplicationDelegate {
     private func refreshOpenMenu() {
         guard menuIsOpen, let open = openMenu else { return }
         open.header.attributedTitle = headerTitle(mullvadHeaderTitle)
-        updateStatusRow(open.mullvad, title: mullvadRowLabel(mullvad),
-                        dot: dotColor(for: mullvad.state), enabled: !actionsInFlight.contains(.mullvad))
+        updateStatusRow(open.mullvad, title: mullvadRowTitle, dot: dotColor(for: mullvad.state),
+                        enabled: !actionsInFlight.contains(.mullvad) && downSelection == nil)
         updateStatusRow(open.tailscale, title: tailscaleRowLabel(backend),
                         dot: tailscaleColor(backend), enabled: !actionsInFlight.contains(.tailscale))
         updateStatusRow(open.acceptDNS, title: acceptDNSLabel(corpDNS),
@@ -579,8 +680,9 @@ final class App: NSObject, NSApplicationDelegate {
         let header = headerItem(mullvadHeaderTitle)
         menu.addItem(header)
 
-        let mv = statusRow(mullvadRowLabel(mullvad), dot: dotColor(for: mullvad.state),
+        let mv = statusRow(mullvadRowTitle, dot: dotColor(for: mullvad.state),
                            action: #selector(toggleMullvad), pending: .mullvad)
+        if downSelection != nil { mv.isEnabled = false }
         menu.addItem(mv)
 
         let split = submenuItem(splitTunnelMenuTitle(splitTunnel.enabled), populate: populateSplitTunnel)
@@ -705,7 +807,8 @@ final class App: NSObject, NSApplicationDelegate {
     // MARK: - Fastest cities
 
     private func fastCitiesModel() -> FastCitiesMenu {
-        fastCitiesMenu(store: store, currentRelay: mullvad.relay, now: Date(), mode: RankModeSetting.current)
+        fastCitiesMenu(store: store, currentRelay: mullvad.relay, now: Date(), mode: RankModeSetting.current,
+                       down: downCities.keys)
     }
 
     // One top-level item per fastest-cities section; city rows + freshness
@@ -718,7 +821,7 @@ final class App: NSObject, NSApplicationDelegate {
             let item = NSMenuItem(title: row.title, action: #selector(toggleCity(_:)), keyEquivalent: "")
             item.target = self
             item.state = row.isCurrent ? .on : .off
-            item.isEnabled = !busy
+            item.isEnabled = !busy && !row.isDown
             item.representedObject = ["cc": row.cc, "city": row.cityCode]
             sub.addItem(item)
         }
@@ -746,6 +849,7 @@ final class App: NSObject, NSApplicationDelegate {
     // Connect goes to Mullvad's persisted relay selection — no app-side copy
     // to go stale if the endpoint is changed in the native app.
     @objc private func toggleMullvad() {
+        guard downSelection == nil else { return }
         let action = mullvadToggle(mullvad.state)
         perform(.mullvad) {
             switch action {
