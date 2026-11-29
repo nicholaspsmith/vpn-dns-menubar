@@ -91,6 +91,12 @@ public func mullvadRowLabel(_ s: MullvadStatus) -> String {
     return statusRowLabel(name: "Connection", detail: detail, state: stateWord(s.state))
 }
 
+/// The Mullvad status row while Mullvad's selected city is down: it can't
+/// connect there, so it says to pick another.
+public func mullvadDownRowLabel(cityName: String) -> String {
+    statusRowLabel(name: "Connection", detail: "\(cityName) down — pick another city", state: "OFF")
+}
+
 public func acceptDNSLabel(_ on: Bool) -> String {
     statusRowLabel(name: "MagicDNS", detail: "accept-dns", state: on ? "ON" : "OFF")
 }

@@ -41,11 +41,14 @@ public struct MenuRow: Equatable {
     public let cc: String
     public let cityCode: String
     public let isCurrent: Bool
-    public init(title: String, cc: String, cityCode: String, isCurrent: Bool) {
+    /// The dead-city watchdog found this city unreachable: shown greyed out.
+    public let isDown: Bool
+    public init(title: String, cc: String, cityCode: String, isCurrent: Bool, isDown: Bool = false) {
         self.title = title
         self.cc = cc
         self.cityCode = cityCode
         self.isCurrent = isCurrent
+        self.isDown = isDown
     }
 }
 
@@ -110,16 +113,20 @@ public func cityRowTitle(_ relay: CandidateRelay, store: LatencyStore, mode: Ran
 }
 
 /// Build one menu section per list (top-N cities each, empty lists dropped)
-/// plus the freshness footer.
+/// plus the freshness footer. A city in `down` keeps its place, reads
+/// "<City> — down" and is never ticked.
 public func fastCitiesMenu(store: LatencyStore, currentRelay: String?, now: Date,
-                           mode: RankMode = .latency, topN: Int = 5) -> FastCitiesMenu {
+                           mode: RankMode = .latency, topN: Int = 5,
+                           down: Set<CityKey> = []) -> FastCitiesMenu {
     func section(_ list: FastList) -> MenuSection {
         let rows = store.topCities(list: list, n: topN, mode: mode).map { relay -> MenuRow in
+            let isDown = down.contains(CityKey(cc: relay.cc, cityCode: relay.cityCode))
             return MenuRow(
-                title: cityRowTitle(relay, store: store, mode: mode),
+                title: isDown ? "\(relay.city) — down" : cityRowTitle(relay, store: store, mode: mode),
                 cc: relay.cc,
                 cityCode: relay.cityCode,
-                isCurrent: isCurrentCity(relay: currentRelay, cc: relay.cc, cityCode: relay.cityCode)
+                isCurrent: !isDown && isCurrentCity(relay: currentRelay, cc: relay.cc, cityCode: relay.cityCode),
+                isDown: isDown
             )
         }
         return MenuSection(list: list, rows: rows)

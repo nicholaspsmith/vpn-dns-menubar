@@ -135,4 +135,9 @@ final class VPNPresentationTests: XCTestCase {
         XCTAssertEqual(tailscaleToggle("NeedsLogin"), .up)
         XCTAssertEqual(tailscaleToggle("Unknown"), .up)
     }
+
+    func testMullvadDownRowLabel() {
+        XCTAssertEqual(mullvadDownRowLabel(cityName: "Detroit, MI"),
+                       "Connection — Detroit, MI down — pick another city · OFF")
+    }
 }
