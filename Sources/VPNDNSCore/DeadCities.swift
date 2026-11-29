@@ -121,3 +121,72 @@ public final class DownCityStore {
         return d
     }()
 }
+
+/// What the two verification pings say about a city the watchdog fired on.
+public enum WatchdogVerdict: Equatable {
+    /// The city's relay is silent while another city answers: grey it out.
+    case markDown
+    /// Nothing answers: Nick's own network is down, not the city.
+    case networkDown
+    /// The relay answers ping (it may still refuse WireGuard): not marked.
+    case relayAnswers
+}
+
+/// Spots Mullvad stuck connecting to one city, and paces the rechecks of
+/// down cities. Pure and clock-injected; the app runs the side effects.
+public struct DeadCityWatchdog {
+    /// Continuous Connecting to the same city before the watchdog fires.
+    public static let stuckAfter: TimeInterval = 15
+    /// After a verdict other than `.markDown`, leave that city alone this long.
+    public static let holdOff: TimeInterval = 120
+    /// One ping per down city this often, only while any city is down.
+    public static let recheckEvery: TimeInterval = 600
+
+    private var streak: (key: CityKey, since: Date, fired: Bool)?
+    private var holdUntil: [CityKey: Date] = [:]
+    private var lastRecheck: Date?
+
+    public init() {}
+
+    /// Feed one poll. Returns the city to disconnect and verify, once per
+    /// streak, when it has been Connecting to the same single city for
+    /// `stuckAfter`.
+    public mutating func observe(state: MullvadState, constraint: RelayConstraint,
+                                 now: Date, measuring: Bool) -> CityKey? {
+        guard state == .connecting, !measuring, case .city(let key) = constraint else {
+            streak = nil
+            return nil
+        }
+        if let until = holdUntil[key], now < until {
+            streak = nil
+            return nil
+        }
+        guard let s = streak, s.key == key else {
+            streak = (key, now, false)
+            return nil
+        }
+        guard !s.fired, now.timeIntervalSince(s.since) >= Self.stuckAfter else { return nil }
+        streak = (key, s.since, true)
+        return key
+    }
+
+    /// Record the verification pings' result for `key`.
+    public mutating func verify(_ key: CityKey, targetAnswered: Bool, controlAnswered: Bool,
+                                now: Date) -> WatchdogVerdict {
+        if !targetAnswered && controlAnswered {
+            lastRecheck = now
+            return .markDown
+        }
+        holdUntil[key] = now.addingTimeInterval(Self.holdOff)
+        return targetAnswered ? .relayAnswers : .networkDown
+    }
+
+    /// True when the down cities should be pinged now; marks the recheck done.
+    public mutating func recheckDue(now: Date, state: MullvadState, measuring: Bool,
+                                    hasDown: Bool) -> Bool {
+        guard hasDown, state != .connecting, !measuring else { return false }
+        if let last = lastRecheck, now.timeIntervalSince(last) < Self.recheckEvery { return false }
+        lastRecheck = now
+        return true
+    }
+}
