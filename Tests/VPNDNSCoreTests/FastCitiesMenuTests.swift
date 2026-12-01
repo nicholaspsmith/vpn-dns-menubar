@@ -70,4 +70,23 @@ final class FastCitiesMenuTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1000 + 2*3600) // 2h later
         XCTAssertEqual(freshnessText(t, now: now), "measured 2h ago (direct)")
     }
+
+    func testDownCityRowIsMarkedAndKeepsPosition() {
+        let s = LatencyStore(pool: menuPool())
+        let m = fastCitiesMenu(store: s, currentRelay: nil, now: Date(timeIntervalSince1970: 0),
+                               down: [CityKey(cc: "us", cityCode: "uyk")])
+        let rows = m.sections.first { $0.list == .us }!.rows
+        XCTAssertEqual(rows.map(\.cityCode), ["was", "uyk", "bos", "sea"])
+        XCTAssertEqual(rows[1].title, "Secaucus, NJ — down")
+        XCTAssertTrue(rows[1].isDown)
+        XCTAssertFalse(rows[0].isDown)
+    }
+
+    func testDownCityIsNeverTicked() {
+        let s = LatencyStore(pool: menuPool())
+        let m = fastCitiesMenu(store: s, currentRelay: "us-uyk-wg-001", now: Date(timeIntervalSince1970: 0),
+                               down: [CityKey(cc: "us", cityCode: "uyk")])
+        let row = m.sections.first { $0.list == .us }!.rows[1]
+        XCTAssertFalse(row.isCurrent)
+    }
 }

@@ -14,11 +14,15 @@ public struct MullvadStatus: Equatable {
     public let state: MullvadState
     public let relay: String?
     public let location: String?
+    /// Blocked because no relay matches the selection, e.g. a city Mullvad
+    /// no longer lists. Mullvad never gets to Connecting there.
+    public let noRelay: Bool
 
-    public init(state: MullvadState, relay: String?, location: String?) {
+    public init(state: MullvadState, relay: String?, location: String?, noRelay: Bool = false) {
         self.state = state
         self.relay = relay
         self.location = location
+        self.noRelay = noRelay
     }
 }
 
@@ -50,5 +54,8 @@ public func parseMullvadStatus(_ raw: String) -> MullvadStatus {
         }
         return nil
     }
-    return MullvadStatus(state: state, relay: value(after: "Relay:"), location: value(after: "Visible location:"))
+    let noRelay = state == .blocked
+        && (lines.first ?? "").contains("Failure to select a matching tunnel relay")
+    return MullvadStatus(state: state, relay: value(after: "Relay:"),
+                         location: value(after: "Visible location:"), noRelay: noRelay)
 }
