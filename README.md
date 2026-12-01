@@ -115,7 +115,10 @@ row reads `Detroit, MI down — pick another city` and can't be clicked. Mullvad
 stays off until you pick another city. If both pings fail (your own network
 is down) or the relay does answer, nothing is marked: the app reconnects
 Mullvad and leaves that city alone for two minutes. While it checks, the
-Mullvad and city rows are greyed out. While a city is down, the app sends one ping to its relay every ten
+Mullvad and city rows are greyed out. A city Mullvad has dropped from its
+server list goes straight to Blocked (no matching relay) rather than
+Connecting; the app disconnects and marks it down at once, without pinging,
+and it stays down until Mullvad lists it again. While a city is down, the app sends one ping to its relay every ten
 minutes and re-enables the city as soon as it answers; with nothing down it
 sends none. This only applies when the selection is a single city (not a
 country or custom list) and never during a throughput run. The down list

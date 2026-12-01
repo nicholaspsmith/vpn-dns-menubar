@@ -371,9 +371,10 @@ final class App: NSObject, NSApplicationDelegate {
         pollQueue.async { [weak self] in
             guard let self = self else { return }
             let mv = parseMullvadStatus(Shell.run(MULLVAD, ["status"]) ?? "")
-            // The relay location matters only to the watchdog (connecting) and
-            // to the status row (off, with a city down).
-            let constraint: RelayConstraint? = (mv.state == .connecting || (mv.state == .off && anyDown))
+            // The relay location matters only to the watchdog (connecting, or
+            // blocked with no relay) and to the status row (off, with a city down).
+            let constraint: RelayConstraint? = (mv.state == .connecting || mv.noRelay
+                                                || (mv.state == .off && anyDown))
                 ? parseRelayConstraint(Shell.run(MULLVAD, ["relay", "get"]) ?? "")
                 : nil
             // Only query Tailscale when its app is already up — invoking the binary
@@ -428,9 +429,10 @@ final class App: NSObject, NSApplicationDelegate {
     private func runWatchdog(_ mv: MullvadStatus) {
         let now = Date()
         let measuring = throughput.isRunning
-        if let key = watchdog.observe(state: mv.state, constraint: relayConstraint, now: now, measuring: measuring),
+        if let key = watchdog.observe(state: mv.state, constraint: relayConstraint, now: now,
+                                      measuring: measuring, noRelay: mv.noRelay),
            !verifying {
-            verifyDeadCity(key, relay: mv.relay, location: mv.location)
+            verifyDeadCity(key, relay: mv.relay, location: mv.location, gone: mv.noRelay)
         }
         if !verifying,
            watchdog.recheckDue(now: now, state: mv.state, measuring: measuring, hasDown: !downCities.cities.isEmpty) {
@@ -439,8 +441,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// Disconnects, then pings the city's relay and a control city: only a
-    /// silent relay with a live control marks the city down.
-    private func verifyDeadCity(_ key: CityKey, relay: String?, location: String?) {
+    /// silent relay with a live control marks the city down. A city Mullvad
+    /// no longer lists (`gone`) is marked down without pinging.
+    private func verifyDeadCity(_ key: CityKey, relay: String?, location: String?, gone: Bool = false) {
         verifying = true
         // Grey the Mullvad and city rows until the verdict lands: a connect
         // clicked now would bring Mullvad's firewall back and eat the pings.
@@ -464,12 +467,14 @@ final class App: NSObject, NSApplicationDelegate {
             let ip = candidate?.ip ?? hostname.flatMap {
                 parseRelayIP(hostname: $0, relayList: Shell.run(MULLVAD, ["relay", "list"]) ?? "")
             }
-            let targetAnswered = ip.map(pingAnswers) ?? false
-            let controlAnswered = control.map { pingAnswers($0.ip) } ?? false
+            let targetAnswered = !gone && (ip.map(pingAnswers) ?? false)
+            let controlAnswered = !gone && (control.map { pingAnswers($0.ip) } ?? false)
             let verdict = DispatchQueue.main.sync { () -> WatchdogVerdict in
                 guard let self else { return .markDown }
-                let verdict = self.watchdog.verify(key, targetAnswered: targetAnswered,
-                                                   controlAnswered: controlAnswered, now: Date())
+                let verdict = gone
+                    ? self.watchdog.markGone(key, now: Date())
+                    : self.watchdog.verify(key, targetAnswered: targetAnswered,
+                                           controlAnswered: controlAnswered, now: Date())
                 if verdict == .markDown {
                     self.downCities.mark(DownCity(key: key, name: name, ip: ip ?? "", since: Date()))
                 }
@@ -486,11 +491,15 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// One ping per down city; any that answers comes back. A city with no
-    /// known IP can't be checked, so it comes back too.
+    /// known IP can't be checked, so it comes back too. A city Mullvad no
+    /// longer lists stays down (an unreadable list doesn't count).
     private func recheckDownCities() {
         let cities = downCities.cities
         DispatchQueue.global().async { [weak self] in
-            let back = cities.filter { $0.ip.isEmpty || pingAnswers($0.ip) }.map(\.key)
+            let listed = relayListCities(Shell.run(MULLVAD, ["relay", "list"]) ?? "")
+            let back = cities.filter {
+                (listed.isEmpty || listed.contains($0.key)) && ($0.ip.isEmpty || pingAnswers($0.ip))
+            }.map(\.key)
             DispatchQueue.main.async {
                 guard let self, !back.isEmpty else { return }
                 back.forEach { self.downCities.clear($0) }

@@ -53,6 +53,27 @@ public func parseRelayIP(hostname: String, relayList: String) -> String? {
     return nil
 }
 
+/// Every city in `mullvad relay list`: country lines read `USA (us)`, city
+/// lines `\tAtlanta, GA (atl) @ …`.
+public func relayListCities(_ relayList: String) -> Set<CityKey> {
+    var cities = Set<CityKey>()
+    var cc: String?
+    func code(_ s: Substring) -> String? {
+        guard let open = s.lastIndex(of: "("), let close = s[open...].firstIndex(of: ")") else { return nil }
+        let c = s[s.index(after: open)..<close].trimmingCharacters(in: .whitespaces)
+        return c.isEmpty ? nil : c
+    }
+    for line in relayList.split(separator: "\n") {
+        if !line.hasPrefix("\t") && !line.hasPrefix(" ") {
+            cc = code(line[...])
+        } else if line.hasPrefix("\t"), !line.hasPrefix("\t\t"),
+                  let at = line.range(of: " @ "), let cc, let city = code(line[..<at.lowerBound]) {
+            cities.insert(CityKey(cc: cc, cityCode: city))
+        }
+    }
+    return cities
+}
+
 /// A city the watchdog found dead: what to show, and the relay IP to recheck.
 public struct DownCity: Codable, Equatable {
     public let key: CityKey
@@ -155,12 +176,19 @@ public struct DeadCityWatchdog {
 
     /// Feed one poll. Returns the city to disconnect and verify, once per
     /// streak, when it has been Connecting to the same single city for
-    /// `stuckAfter`.
+    /// `stuckAfter`, or at once when Mullvad is Blocked because no relay
+    /// matches that city (`noRelay`).
     public mutating func observe(state: MullvadState, constraint: RelayConstraint,
-                                 now: Date, measuring: Bool) -> CityKey? {
-        guard state == .connecting, !measuring, case .city(let key) = constraint else {
+                                 now: Date, measuring: Bool, noRelay: Bool = false) -> CityKey? {
+        let gone = state == .blocked && noRelay
+        guard state == .connecting || gone, !measuring, case .city(let key) = constraint else {
             streak = nil
             return nil
+        }
+        if gone {
+            if let s = streak, s.key == key, s.fired { return nil }
+            streak = (key, now, true)
+            return key
         }
         if let until = holdUntil[key], now < until {
             streak = nil
@@ -184,6 +212,12 @@ public struct DeadCityWatchdog {
         }
         holdUntil[key] = now.addingTimeInterval(Self.holdOff)
         return targetAnswered ? .relayAnswers : .networkDown
+    }
+
+    /// Mullvad lists no relay for `key`: down without pinging.
+    public mutating func markGone(_ key: CityKey, now: Date) -> WatchdogVerdict {
+        lastRecheck = now
+        return .markDown
     }
 
     /// True when the down cities should be pinged now; marks the recheck done.
