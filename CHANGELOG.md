@@ -8,13 +8,14 @@ without one is refused (`[no release]` in the tip commit is the only exception).
 Versions follow [Semantic Versioning](https://semver.org/). The full rule:
 [StatusItemKit — Releases](https://github.com/nicholaspsmith/StatusItemKit#releases-every-push-is-one).
 
-## [1.23.0] - 2026-11-29
+## [1.23.0] - 2026-12-01
 
 - When Mullvad is stuck connecting to a city whose servers are down, the app now disconnects it after 15 seconds, so your internet comes back instead of staying blocked
 - That city is greyed out in every Fastest list (`Detroit, MI — down`) and can't be picked. While it is still Mullvad's selected city, the Mullvad row says `Detroit, MI down — pick another city`, and Mullvad stays off until you choose another
 - A city Mullvad has dropped from its server list (Mullvad shows Blocked: no matching relay) is caught the same way, at once, and stays greyed out until Mullvad lists it again
 - If your own network is what's down, or the city's server does answer, no city is marked and Mullvad reconnects
 - A down city comes back on its own once its server answers again. The app checks with one ping every ten minutes, and only while a city is down
+- Fastest US drops Detroit and Secaucus, which Mullvad no longer offers, and every city's direct latency is re-measured
 
 ## [1.22.0] - 2026-11-25
 

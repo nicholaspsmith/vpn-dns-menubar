@@ -18,7 +18,8 @@ cd "$(dirname "$0")/.."
 MULLVAD=/usr/local/bin/mullvad
 OUT=Resources/bundle/candidates.json
 
-US_CITIES="was uyk bos chi det sea"
+# Detroit (det) and Secaucus (uyk) left Mullvad's relay list by 2026-12-01.
+US_CITIES="was bos chi sea"
 NONUS_CITIES="ca:mtr ca:tor ca:van ca:yyc mx:qro co:bog pe:lim al:tia rs:beg cl:scl ua:iev il:tlv ar:bue th:bkk ph:mnl"
 
 RELAYS="$("$MULLVAD" relay list)"
@@ -44,7 +45,9 @@ name_for() {  # $1=cc $2=cityCode -> "City, ST" / "City"
 }
 
 WAS_CONNECTED=0
-"$MULLVAD" status | grep -q "^Connected" && WAS_CONNECTED=1
+# Not `status | grep -q`: under pipefail, grep quitting early SIGPIPEs mullvad
+# and the check reads false, so Mullvad was never reconnected.
+case "$("$MULLVAD" status)" in Connected*) WAS_CONNECTED=1 ;; esac
 echo "Disconnecting Mullvad for direct measurement..." >&2
 "$MULLVAD" disconnect >/dev/null 2>&1 || true
 sleep 2
@@ -82,11 +85,13 @@ PY
 
 _us=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('us',[])))" "$OUT_TMP")
 _nonus=$(python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('nonus',[])))" "$OUT_TMP")
-if [ "$_us" = 6 ] && [ "$_nonus" = 15 ]; then
+_want_us=$(wc -w <<< "$US_CITIES" | tr -d " ")
+_want_nonus=$(wc -w <<< "$NONUS_CITIES" | tr -d " ")
+if [ "$_us" = "$_want_us" ] && [ "$_nonus" = "$_want_nonus" ]; then
   mv "$OUT_TMP" "$OUT"
   echo "Wrote $OUT" >&2
 else
-  echo "ERROR: expected 6 US / 15 non-US entries; got ${_us} US / ${_nonus} non-US — $OUT not updated" >&2
+  echo "ERROR: expected $_want_us US / $_want_nonus non-US entries; got ${_us} US / ${_nonus} non-US — $OUT not updated" >&2
   rm -f "$OUT_TMP"
   exit 1
 fi
