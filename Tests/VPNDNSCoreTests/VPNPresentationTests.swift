@@ -88,6 +88,9 @@ final class VPNPresentationTests: XCTestCase {
         // why it is off rather than just saying so.
         XCTAssertEqual(tailscaleRowLabel("NeedsLogin"), "Connection — needs login · OFF")
         XCTAssertEqual(tailscaleRowLabel("Starting"), "Connection — starting · OFF")
+        // A stalled Tailscale keeps its last state and says it isn't answering.
+        XCTAssertEqual(tailscaleRowLabel("Running", responding: false),
+                       "Connection — not responding · ON")
     }
 
     func testAcceptDNSLabel() {

@@ -18,4 +18,24 @@ final class TailscaleStatusTests: XCTestCase {
         XCTAssertFalse(parseCorpDNS("\t\"CorpDNS\": false,"))
         XCTAssertFalse(parseCorpDNS("{}"))
     }
+
+    // Tailscale's backend can stall for ~35s after a network change (Mullvad
+    // disconnecting), and every CLI call hangs with it. A call that gives no
+    // answer keeps the last reading instead of turning Tailscale "off".
+    func testNoAnswerKeepsLastReading() {
+        let up = TailscaleReading(backend: "Running", corpDNS: false, responding: true)
+        XCTAssertEqual(nextTailscaleReading(up, status: nil, prefs: nil),
+                       TailscaleReading(backend: "Running", corpDNS: false, responding: false))
+    }
+    func testAnswerReplacesReading() {
+        let stale = TailscaleReading(backend: "Running", corpDNS: false, responding: false)
+        XCTAssertEqual(nextTailscaleReading(stale, status: "\"BackendState\": \"Stopped\",",
+                                            prefs: "\"CorpDNS\": true,"),
+                       TailscaleReading(backend: "Stopped", corpDNS: true, responding: true))
+    }
+    func testPrefsNoAnswerKeepsLastCorpDNS() {
+        let up = TailscaleReading(backend: "Running", corpDNS: true, responding: true)
+        XCTAssertEqual(nextTailscaleReading(up, status: "\"BackendState\": \"Running\",", prefs: nil),
+                       TailscaleReading(backend: "Running", corpDNS: true, responding: false))
+    }
 }

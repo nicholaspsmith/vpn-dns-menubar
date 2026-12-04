@@ -13,7 +13,7 @@ A macOS menu-bar app, **"VPN & DNS.app"**, that shows **Mullvad VPN** and
 DNS working while both run at once. Hide the native Mullvad and Tailscale
 menu-bar icons (System Settings ▸ Menu Bar on macOS 27) and use this one.
 
-**Version 1.23.0** · [Changelog](https://github.com/nicholaspsmith/vpn-dns-menubar/releases)
+**Version 1.23.1** · [Changelog](https://github.com/nicholaspsmith/vpn-dns-menubar/releases)
 
 ## What you see
 
@@ -91,7 +91,9 @@ as the last word — and clicking one toggles what it describes.
   blocked, grey off. In-between states are named rather than forced into
   ON/OFF. Connecting uses Mullvad's own persisted relay selection.
 - **Tailscale**: dot is green running, orange starting or needs-login, grey
-  otherwise. The click brings the backend up or down.
+  otherwise. The click brings the backend up or down. When Tailscale stops
+  answering (it can stall for half a minute after Mullvad connects or
+  disconnects), the row keeps its last state and says `not responding`.
 - **MagicDNS**: cyan ON, grey OFF; the click runs `tailscale set --accept-dns`.
   This is a temporary override: the DNS watcher re-asserts its mapping on the
   next Mullvad connect or disconnect.
@@ -245,7 +247,8 @@ The app (`VPNDNSMenuBar`) is built on
 [StatusItemKit](https://github.com/nicholaspsmith/StatusItemKit). It polls
 `mullvad` and `tailscale` every 5 s and rebuilds the menu each time it opens.
 It only queries Tailscale while the Tailscale app is running, because the
-Tailscale binary launches the app when it isn't. All output parsing, label
+Tailscale binary launches the app when it isn't. Mullvad and Tailscale are
+polled separately, so a stalled Tailscale never holds up Mullvad's row. All output parsing, label
 text, and probe/staleness decisions live in the pure, unit-tested `VPNDNSCore`
 library.
 

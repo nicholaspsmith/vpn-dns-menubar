@@ -107,11 +107,13 @@ public func acceptDNSDotColor(_ on: Bool) -> DotColor {
     on ? .cyan : .grey
 }
 
-public func tailscaleRowLabel(_ backend: String) -> String {
+public func tailscaleRowLabel(_ backend: String, responding: Bool = true) -> String {
     // Anything that is neither Running nor Stopped is the detail: the row then
-    // explains why it is off instead of only saying that it is.
+    // explains why it is off instead of only saying that it is. A stalled
+    // backend keeps its last state and says it isn't answering.
     let detail: String?
     switch backend {
+    case _ where !responding: detail = "not responding"
     case "Running", "Stopped", "": detail = nil
     case "NeedsLogin": detail = "needs login"
     default: detail = backend.lowercased()
