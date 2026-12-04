@@ -8,6 +8,11 @@ without one is refused (`[no release]` in the tip commit is the only exception).
 Versions follow [Semantic Versioning](https://semver.org/). The full rule:
 [StatusItemKit — Releases](https://github.com/nicholaspsmith/StatusItemKit#releases-every-push-is-one).
 
+## [1.23.1] - 2026-12-04
+
+- Disconnecting Mullvad no longer looks hung. Tailscale can stop answering for about half a minute after Mullvad disconnects, and the menu used to wait for it before showing anything. Mullvad's row now updates on its own
+- Tailscale no longer shows as off while it is only slow to answer. Its row keeps the last state and says `Connection — not responding · ON` until Tailscale replies
+
 ## [1.23.0] - 2026-12-01
 
 - When Mullvad is stuck connecting to a city whose servers are down, the app now disconnects it after 15 seconds, so your internet comes back instead of staying blocked

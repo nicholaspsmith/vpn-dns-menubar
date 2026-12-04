@@ -195,8 +195,9 @@ final class App: NSObject, NSApplicationDelegate {
     /// Restores itself on a timer if Curtain goes away mid-reveal.
     private var yieldClient: YieldClient!
     private var mullvad = MullvadStatus(state: .off, relay: nil, location: nil)
-    private var backend = "Unknown"
-    private var corpDNS = false
+    private var tailscale = TailscaleReading(backend: "Unknown", corpDNS: false, responding: true)
+    private var backend: String { tailscale.backend }
+    private var corpDNS: Bool { tailscale.corpDNS }
     private var deviceName: String?       // main-thread; nil until first fetch, or when logged out
     private var pollTick = 0              // main-thread; paces the device-name refresh
     private var splitTunnel = SplitTunnelStatus(enabled: false, apps: [])
@@ -217,6 +218,16 @@ final class App: NSObject, NSApplicationDelegate {
     /// An action finished while a poll was in flight: poll again once it lands,
     /// so the result shows without waiting for the next tick.
     private var pollAgain = false
+    /// Tailscale is polled on its own queue: its backend can stall for half a
+    /// minute after a network change, and that must never hold up Mullvad's
+    /// row (it used to: a disconnect looked hung until Tailscale answered).
+    private let tsPollQueue = DispatchQueue(label: "vpndns.poll.tailscale")
+    private var tsPollInFlight = false   // main-thread only
+    private var tsPollAgain = false
+    /// Settle with the Tailscale poll; every other action with Mullvad's.
+    private static let tailscaleActions: Set<PendingAction> = [.tailscale, .acceptDNS]
+    /// Short: a stalled Tailscale shows "not responding" within one tick.
+    private static let tailscaleTimeout: TimeInterval = 4
 
     /// What the menu's clicks start. Each runs a CLI call off the main thread;
     /// while one is running, the rows it changes are disabled (grey), so the
@@ -354,14 +365,20 @@ final class App: NSObject, NSApplicationDelegate {
     // subprocess can never freeze the run loop (a wedged main thread is exactly
     // what stops the status-item menu from opening on click); state + icon are
     // committed back on main, so build()/menuNeedsUpdate read only main-written
-    // state and there's no data race. Overlapping ticks are dropped.
+    // state and there's no data race. Overlapping ticks are dropped. Mullvad
+    // and Tailscale poll on separate queues, so a stalled Tailscale backend
+    // never holds up Mullvad's state.
     private func poll() {
+        pollMullvad()
+        pollTailscale()
+    }
+
+    private func pollMullvad() {
         if pollInFlight { return }
         pollInFlight = true
         // Actions that finished before this poll began: its result shows them.
-        let settling = actionsSettling
-        actionsSettling = []
-        let tsRunning = tailscaleAppRunning()   // on main; guards the GUI-launching calls below
+        let settling = actionsSettling.subtracting(Self.tailscaleActions)
+        actionsSettling.subtract(settling)
         let tick = pollTick
         pollTick += 1
         // The device name only changes on login/logout: fetch once at startup,
@@ -377,10 +394,6 @@ final class App: NSObject, NSApplicationDelegate {
                                                 || (mv.state == .off && anyDown))
                 ? parseRelayConstraint(Shell.run(MULLVAD, ["relay", "get"]) ?? "")
                 : nil
-            // Only query Tailscale when its app is already up — invoking the binary
-            // while it's quit would relaunch the GUI. When down, report not running.
-            let be = tsRunning ? parseTailscaleBackend(Shell.run(TS, ["status", "--json"], env: TS_ENV) ?? "") : "Not running"
-            let dns = tsRunning ? parseCorpDNS(Shell.run(TS, ["debug", "prefs"], env: TS_ENV) ?? "") : false
             let st = parseSplitTunnel(Shell.run(MULLVAD, ["split-tunnel", "get"]) ?? "")
             let device: String? = needDevice
                 ? parseMullvadDeviceName(Shell.run(MULLVAD, ["account", "get"], timeout: 5) ?? "")
@@ -388,8 +401,6 @@ final class App: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 self.pollInFlight = false
                 self.mullvad = mv
-                self.backend = be
-                self.corpDNS = dns
                 self.splitTunnel = st
                 // Only overwrite on a tick that actually fetched, so a skipped
                 // tick never blanks a good name.
@@ -398,17 +409,7 @@ final class App: NSObject, NSApplicationDelegate {
                 self.mullvadStateLock.lock()
                 self.mullvadIsOff = (mv.state == .off)
                 self.mullvadStateLock.unlock()
-                self.lastIconColor = nsColor(dotColor(mullvad: mv.state, tailscaleRunning: be == "Running"))
-                self.lastTail = be == "Running"
-                self.lastTongue = mv.state == .connected
-                self.lastDNS = self.corpDNS
-                // The iguana colours itself by connection; only Mullvad's
-                // in-between states (connecting, blocked) borrow the dot's colour.
-                switch mv.state {
-                case .connecting, .disconnecting, .blocked: self.lastAlert = self.lastIconColor
-                default: self.lastAlert = nil
-                }
-                self.applyIcon()
+                self.commitIconState()
                 self.runWatchdog(mv)
                 self.actionsInFlight.subtract(settling)
                 self.refreshOpenMenu()
@@ -416,10 +417,60 @@ final class App: NSObject, NSApplicationDelegate {
                 self.preferencesModel?.refreshMeasure()
                 if self.pollAgain {
                     self.pollAgain = false
-                    self.poll()
+                    self.pollMullvad()
                 }
             }
         }
+    }
+
+    private func pollTailscale() {
+        if tsPollInFlight { return }
+        tsPollInFlight = true
+        let settling = actionsSettling.intersection(Self.tailscaleActions)
+        actionsSettling.subtract(settling)
+        let tsRunning = tailscaleAppRunning()   // on main; guards the GUI-launching calls below
+        let previous = tailscale
+        tsPollQueue.async { [weak self] in
+            guard let self = self else { return }
+            // Only query Tailscale when its app is already up — invoking the binary
+            // while it's quit would relaunch the GUI. When down, report not running.
+            let reading: TailscaleReading
+            if tsRunning {
+                let status = Shell.run(TS, ["status", "--json"], timeout: Self.tailscaleTimeout, env: TS_ENV)
+                // No answer to status: prefs would stall the same way, so skip it.
+                let prefs = status == nil ? nil
+                    : Shell.run(TS, ["debug", "prefs"], timeout: Self.tailscaleTimeout, env: TS_ENV)
+                reading = nextTailscaleReading(previous, status: status, prefs: prefs)
+            } else {
+                reading = TailscaleReading(backend: "Not running", corpDNS: false, responding: true)
+            }
+            DispatchQueue.main.async {
+                self.tsPollInFlight = false
+                self.tailscale = reading
+                self.commitIconState()
+                self.actionsInFlight.subtract(settling)
+                self.refreshOpenMenu()
+                if self.tsPollAgain {
+                    self.tsPollAgain = false
+                    self.pollTailscale()
+                }
+            }
+        }
+    }
+
+    /// Redraws the icon from the latest Mullvad and Tailscale readings.
+    private func commitIconState() {
+        lastIconColor = nsColor(dotColor(mullvad: mullvad.state, tailscaleRunning: backend == "Running"))
+        lastTail = backend == "Running"
+        lastTongue = mullvad.state == .connected
+        lastDNS = corpDNS
+        // The iguana colours itself by connection; only Mullvad's
+        // in-between states (connecting, blocked) borrow the dot's colour.
+        switch mullvad.state {
+        case .connecting, .disconnecting, .blocked: lastAlert = lastIconColor
+        default: lastAlert = nil
+        }
+        applyIcon()
     }
 
     // MARK: - Dead-city watchdog
@@ -521,7 +572,8 @@ final class App: NSObject, NSApplicationDelegate {
 
     /// Polls now, or as soon as the poll in flight lands.
     private func requestPoll() {
-        if pollInFlight { pollAgain = true } else { poll() }
+        if pollInFlight { pollAgain = true } else { pollMullvad() }
+        if tsPollInFlight { tsPollAgain = true } else { pollTailscale() }
     }
 
     /// Runs one of the menu's actions off the main thread. Its rows grey out
@@ -566,7 +618,7 @@ final class App: NSObject, NSApplicationDelegate {
         open.header.attributedTitle = headerTitle(mullvadHeaderTitle)
         updateStatusRow(open.mullvad, title: mullvadRowTitle, dot: dotColor(for: mullvad.state),
                         enabled: !actionsInFlight.contains(.mullvad) && downSelection == nil)
-        updateStatusRow(open.tailscale, title: tailscaleRowLabel(backend),
+        updateStatusRow(open.tailscale, title: tailscaleRowLabel(backend, responding: tailscale.responding),
                         dot: tailscaleColor(backend), enabled: !actionsInFlight.contains(.tailscale))
         updateStatusRow(open.acceptDNS, title: acceptDNSLabel(corpDNS),
                         dot: acceptDNSDotColor(corpDNS), enabled: !actionsInFlight.contains(.acceptDNS))
@@ -726,7 +778,7 @@ final class App: NSObject, NSApplicationDelegate {
         // Same shape as the Mullvad and MagicDNS rows: a dot, the state, and a
         // click that toggles it. It used to open the Tailscale app instead,
         // which left the three status rows behaving three different ways.
-        let ts = statusRow(tailscaleRowLabel(backend), dot: tailscaleColor(backend),
+        let ts = statusRow(tailscaleRowLabel(backend, responding: tailscale.responding), dot: tailscaleColor(backend),
                            action: #selector(toggleTailscale), pending: .tailscale)
         menu.addItem(ts)
 
